@@ -66,6 +66,9 @@ export function billHeaderFor(outletId?: string): BillHeader {
 
 const pct = (rate: number) => `${+(rate * 50).toFixed(2)} %`;
 
+/** An address up to this long (a table, a short street) shares its line with the phone number. */
+const SHORT_ADDRESS = 20;
+
 const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -82,7 +85,9 @@ function shell(title: string, body: string): string {
     font-size: 13px; font-weight: 700; line-height: 1.35; color: #000;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
-  .bill { width: 72mm; margin: 0 auto; padding: 3mm 2mm 8mm; }
+  /* An 80mm roll only prints the middle ~72mm, so the slip stays 70mm wide and centred:
+     filling the whole page cut letters off both edges. */
+  .bill { width: 70mm; margin: 0 auto; padding: 3mm 0 8mm; }
   .c { text-align: center; }
   .r { text-align: right; }
   .b { font-weight: 900; }
@@ -90,12 +95,16 @@ function shell(title: string, body: string): string {
   .lg { font-size: 17px; font-weight: 900; }
   .xl { font-size: 22px; font-weight: 900; }
   .row { display: flex; justify-content: space-between; gap: 6px; }
+  /* The right-hand value (date, phone, total) stays on one line; a long address wraps instead. */
+  .row > span:last-child { text-align: right; white-space: nowrap; flex-shrink: 0; }
+  /* A long address or phone wraps instead of running past the edge. */
+  .row > span, .cols > span, .kot .tr > span { min-width: 0; overflow-wrap: anywhere; }
   .gap { height: 8px; }
   hr { border: none; border-top: 1.5px solid #000; margin: 4px 0; }
   hr.dash { border-top-style: dashed; }
   /* Item columns: size | qty | rate | dis | amt */
-  .cols { display: grid; grid-template-columns: 1fr 24px 36px 40px 58px; column-gap: 2px; }
-  .cols > span:not(:first-child) { text-align: right; }
+  .cols { display: grid; grid-template-columns: 1fr 30px 36px 40px 60px; column-gap: 2px; }
+  .cols > span:not(:first-child) { text-align: right; white-space: nowrap; }
   .item { margin-top: 3px; }
   /* KOT table: item | size | qty, boxed like the old KOT */
   .kot { border: 1.5px solid #000; margin-top: 4px; }
@@ -105,7 +114,6 @@ function shell(title: string, body: string): string {
   .kot .tr > span:last-child { border-left: 1.5px solid #000; text-align: center; }
   .kot .name { font-size: 14px; font-weight: 900; }
   .kot .build { font-size: 12px; font-weight: 700; display: block; }
-  @media print { .bill { width: 100%; } }
 </style></head><body><div class="bill">${body}</div>
 <script>
   window._hasPrinted = false;
@@ -152,7 +160,9 @@ function buildCustomerBody(d: ThermalBillData): string {
     <div class="c">Bill Type : ${esc(d.billTypeLabel)}</div>
     <div class="row"><span>Invoice No. : ${esc(d.serialNo)}</span><span>Date ${esc(d.dateStr)}</span></div>
     <div>Customer Name : &nbsp;${esc(d.customerName)}</div>
-    <div class="row"><span>Address : ${esc(d.address)}</span><span>Phone : ${esc(d.phone)}</span></div>
+    ${d.address.length <= SHORT_ADDRESS
+      ? `<div class="row"><span>Address : ${esc(d.address)}</span><span>Phone : ${esc(d.phone)}</span></div>`
+      : `<div>Address : ${esc(d.address)}</div><div>Phone : ${esc(d.phone)}</div>`}
     <div class="gap"></div>
     <div>Sold by :</div>
     <div>${esc(d.soldBy)}</div>
