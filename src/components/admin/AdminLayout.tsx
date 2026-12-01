@@ -47,8 +47,6 @@ import { AdminReports } from './AdminReports';
 import { AdminStoreImages } from './AdminStoreImages';
 import { playPosChime, playNewOrderAlert, unlockAudio } from './audioAlert';
 import {
-  buildCustomerBillHtml,
-  buildKotBillHtml,
   buildCombinedBillHtml,
   printThermal,
   orderToThermal,
@@ -80,6 +78,11 @@ interface AdminLayoutProps {
   categories: CategoryItem[];
   onUpdateCategoryImage: (id: string, image: string, field?: 'image' | 'bannerImage') => void;
 }
+
+/** How long the order list must stay live before the screen decides what was "already here". */
+const BASELINE_SETTLE_MS = 1500;
+/** With no connection, decide anyway after this long, so orders arriving later still alert. */
+const BASELINE_OFFLINE_MS = 15_000;
 
 export const AdminLayout: React.FC<AdminLayoutProps> = ({
   staff,
@@ -130,14 +133,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [isAutoPrintOn, setIsAutoPrintOn] = useState<boolean>(
     () => localStorage.getItem('seven_cheese_autoprint_enabled') !== 'false'
   );
-  const [autoPrintType, setAutoPrintType] = useState<'COMBINED' | 'KOT' | 'INVOICE'>(
-    () => (localStorage.getItem('seven_cheese_autoprint_type') as 'COMBINED' | 'KOT' | 'INVOICE') || 'COMBINED'
-  );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [notifPerm, setNotifPerm] = useState<string>(
     () => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported')
   );
+  // Orders already here when the screen opened. Only orders after this count as new (beep, popup, print).
   const knownOrderIds = useRef<Set<string> | null>(null);
+  const [baselineReady, setBaselineReady] = useState(false);
+  const ordersRef = useRef(orders);
+  ordersRef.current = orders;
+  // Orders that came in while this screen was closed and still wait to be accepted: listed, never beeped or printed.
+  const [awayIds, setAwayIds] = useState<string[]>([]);
+  const [awayDismissed, setAwayDismissed] = useState(false);
   // New orders waiting for someone to accept them (popup + repeating alarm).
   const [alertQueue, setAlertQueue] = useState<string[]>([]);
   const [alarmMuted, setAlarmMuted] = useState(false);
@@ -150,8 +157,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   soundOnRef.current = isAlertSoundOn;
   const autoPrintOnRef = useRef(isAutoPrintOn);
   autoPrintOnRef.current = isAutoPrintOn;
-  const autoPrintTypeRef = useRef(autoPrintType);
-  autoPrintTypeRef.current = autoPrintType;
 
   // Store scope: managers / staff are fixed to their store; the owner picks one store or "All stores".
   const outlets = useOutlets();
@@ -342,14 +347,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     onCreateOrder(order);
   };
 
+  // Baseline: the orders loaded when the screen opens are "already here", not new. Taken once the
+  // order list has stayed live for a moment (on login the status briefly still shows the customer
+  // side's "live" before it reconnects), or after a while offline so live alerts still work.
+  useEffect(() => {
+    if (baselineReady) return;
+    const take = () => {
+      const all = ordersRef.current;
+      knownOrderIds.current = new Set(all.map((o) => o.id));
+      setAwayIds(all.filter((o) => o.status === 'NEW' && inScope(o)).map((o) => o.id));
+      setBaselineReady(true);
+    };
+    const t = window.setTimeout(take, syncStatus === 'live' ? BASELINE_SETTLE_MS : BASELINE_OFFLINE_MS);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncStatus, baselineReady]);
+
   // Auto alarm on every genuinely NEW incoming order (sound ~4s + title + notification).
   // NOTE: Counter billing (RushdaBilling) se bana order isi device pe silent rahega —
   // online / dusre device se aaya order pe hi bep-bep bajega.
   useEffect(() => {
-    if (knownOrderIds.current === null) {
-      knownOrderIds.current = new Set(orders.map((o) => o.id));
-      return;
-    }
+    if (!baselineReady || knownOrderIds.current === null) return;
     const fresh = orders.filter(
       (o) => !knownOrderIds.current!.has(o.id) && (o.status === 'NEW' || o.status === 'KITCHEN')
     );
@@ -373,20 +391,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       setAlertQueue((q) => [...q, ...mine.filter((id) => !q.includes(id))]);
       setAlarmMuted(false);
     }
-    flashTitle(`🔔 NEW ORDER ${latest.orderNumber} — ₹${latest.total}`);
+    flashTitle(`NEW ORDER ${latest.orderNumber} — ₹${latest.total}`);
 
-    // Auto-Print incoming orders immediately to Thermal Printer
+    // Auto-print every new order: bill + KOT in one job (the rider takes the bill on deliveries).
     if (autoPrintOnRef.current && scope !== 'all') {
       external.forEach((ord) => {
         try {
-          const tData = orderToThermal(ord);
-          const billHtml =
-            autoPrintTypeRef.current === 'KOT'
-              ? buildKotBillHtml(tData)
-              : autoPrintTypeRef.current === 'INVOICE'
-                ? buildCustomerBillHtml(tData)
-                : buildCombinedBillHtml(tData);
-          printThermal(billHtml);
+          printThermal(buildCombinedBillHtml(orderToThermal(ord)));
         } catch (err) {
           console.error('Auto-print error for order:', ord.orderNumber, err);
         }
@@ -395,7 +406,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
     try {
       if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
-        const n = new Notification('🔔 New Order Received', {
+        const n = new Notification('New Order Received', {
           body: `${latest.orderNumber} • ${itemCount} items • ₹${latest.total} • ${latest.orderType}`,
           icon: '/pwa-192x192.png',
           tag: latest.id,
@@ -409,9 +420,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       // ignore
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orders]);
+  }, [orders, baselineReady]);
 
   // Popup shows the oldest waiting order that is still NEW (accepted elsewhere = drops out).
+  // Orders from while the screen was closed that still wait to be accepted (drop off once accepted).
+  const waitingSinceAway = awayIds
+    .map((id) => visibleOrders.find((o) => o.id === id))
+    .filter((o): o is AdminOrder => !!o && o.status === 'NEW');
+
   const pendingAlerts = alertQueue
     .map((id) => visibleOrders.find((o) => o.id === id))
     .filter((o): o is AdminOrder => !!o && o.status === 'NEW');
@@ -471,14 +487,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       timeAgo: 'Just now',
     };
-    const tData = orderToThermal(sampleOrder);
-    const html =
-      autoPrintType === 'KOT'
-        ? buildKotBillHtml(tData)
-        : autoPrintType === 'INVOICE'
-          ? buildCustomerBillHtml(tData)
-          : buildCombinedBillHtml(tData);
-    printThermal(html);
+    // Same as a real new order: bill + KOT in one job, so staff can check the cut between them.
+    printThermal(buildCombinedBillHtml(orderToThermal(sampleOrder)));
   };
 
   const handleRefresh = () => {
@@ -554,20 +564,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               className="w-5 h-5 accent-purple-600"
             />
           </label>
-          <select
-            id="select-autoprint-type"
-            value={autoPrintType}
-            onChange={(e) => {
-              const val = e.target.value as 'COMBINED' | 'KOT' | 'INVOICE';
-              setAutoPrintType(val);
-              localStorage.setItem('seven_cheese_autoprint_type', val);
-            }}
-            className="w-full text-xs font-bold bg-white text-slate-700 border border-slate-200 rounded-lg px-2 py-2 cursor-pointer"
-          >
-            <option value="COMBINED">Print bill + KOT</option>
-            <option value="KOT">Print KOT only</option>
-            <option value="INVOICE">Print bill only</option>
-          </select>
+          <p id="autoprint-help" className="text-xs text-slate-500">
+            Prints the bill and KOT together for every new order; the rider takes the bill on deliveries.
+          </p>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -781,6 +780,29 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </nav>
 
         <div className="p-3 sm:p-4 max-w-7xl w-full mx-auto">
+          {waitingSinceAway.length > 0 && !awayDismissed && (
+            <div
+              id="away-orders-notice"
+              role="status"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3"
+            >
+              <p className="text-sm font-bold">
+                {waitingSinceAway.length === 1
+                  ? '1 order came in while this screen was closed and hasn’t been accepted.'
+                  : `${waitingSinceAway.length} orders came in while this screen was closed and haven’t been accepted.`}
+              </p>
+              <button
+                id="btn-view-away-orders"
+                onClick={() => {
+                  setAwayDismissed(true);
+                  setActiveTab('live-orders');
+                }}
+                className="bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer"
+              >
+                View orders
+              </button>
+            </div>
+          )}
           {activeTab === 'dashboard' && (
             <AdminDashboard
               orders={visibleOrders}

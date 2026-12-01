@@ -25,7 +25,7 @@ export const NewOrderAlert: React.FC<NewOrderAlertProps> = ({ order, moreWaiting
       <div className={`w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border-t-8 ${meta.edge.replace('border-l-', 'border-t-')}`}>
         <div className="px-5 pt-4 flex items-center justify-between">
           <span className="inline-flex items-center gap-1.5 bg-[#ED1C24] text-white text-xs font-black uppercase tracking-wider px-2.5 py-1 rounded-full animate-pulse">
-            🔔 New order
+            New order
           </span>
           <button
             onClick={onToggleMute}

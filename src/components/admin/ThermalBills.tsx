@@ -73,8 +73,9 @@ const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Bold sans-serif (like the stores' old billing software): thermal heads print thin fonts grey,
-// so every line is bold and slightly larger. One slip per print job, so the printer cuts after each.
-function shell(title: string, body: string): string {
+// so every line is bold and slightly larger. Several slips (bill, then KOT) go in one print job,
+// each on its own page, so the printer's cutter cuts between them like the stores' old software.
+function shell(title: string, ...bodies: string[]): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
 <style>
   @page { margin: 0; }
@@ -88,6 +89,8 @@ function shell(title: string, body: string): string {
   /* An 80mm roll only prints the middle ~72mm, so the slip stays 70mm wide and centred:
      filling the whole page cut letters off both edges. */
   .bill { width: 70mm; margin: 0 auto; padding: 3mm 0 8mm; }
+  /* Each slip after the first starts a new page, so the cutter cuts between bill and KOT. */
+  .bill + .bill { break-before: page; page-break-before: always; }
   .c { text-align: center; }
   .r { text-align: right; }
   .b { font-weight: 900; }
@@ -106,6 +109,7 @@ function shell(title: string, body: string): string {
   .cols { display: grid; grid-template-columns: 1fr 30px 36px 40px 60px; column-gap: 2px; }
   .cols > span:not(:first-child) { text-align: right; white-space: nowrap; }
   .item { margin-top: 3px; }
+  .note { font-size: 12px; font-weight: 700; }
   /* KOT table: item | size | qty, boxed like the old KOT */
   .kot { border: 1.5px solid #000; margin-top: 4px; }
   .kot .tr { display: grid; grid-template-columns: 1fr 64px 34px; border-top: 1.5px solid #000; }
@@ -114,7 +118,7 @@ function shell(title: string, body: string): string {
   .kot .tr > span:last-child { border-left: 1.5px solid #000; text-align: center; }
   .kot .name { font-size: 14px; font-weight: 900; }
   .kot .build { font-size: 12px; font-weight: 700; display: block; }
-</style></head><body><div class="bill">${body}</div>
+</style></head><body>${bodies.map((b) => `<div class="bill">${b}</div>`).join('')}
 <script>
   window._hasPrinted = false;
   window.doPrint = function () {
@@ -136,16 +140,24 @@ export function buildKotBillHtml(d: ThermalBillData): string {
   return shell(`KOT ${d.serialNo}`, buildKotBody(d));
 }
 
-/** Bill, then KOT — two separate print jobs, so the printer cuts between them. */
-export function buildCombinedBillHtml(d: ThermalBillData): string[] {
-  return [buildCustomerBillHtml(d), buildKotBillHtml(d)];
+/** Bill, then KOT, in one print job: the KOT starts on a new page, so the cutter cuts between them. */
+export function buildCombinedBillHtml(d: ThermalBillData): string {
+  return shell(`Invoice + KOT ${d.serialNo}`, buildCustomerBody(d), buildKotBody(d));
 }
 
+/** Build details printed under an item: crust, sauce, toppings, cheese, offer. Size has its own column. */
+const buildExtras = (l: ThermalLine, hide: string[] = []) =>
+  (l.build || '').split(' • ').filter((s) => s && s !== l.size && !hide.includes(s)).join(' • ');
+
 function buildCustomerBody(d: ThermalBillData): string {
-  const lineHtml = d.lines.map((l) => `
+  // The customer sees what they paid for (Thin Crust, toppings…); the free default crust is left off.
+  const lineHtml = d.lines.map((l) => {
+    const extra = buildExtras(l, ['New Hand Tossed']);
+    return `
     <div class="item">${esc(l.name)}</div>
-    <div class="cols"><span>${esc((l.size || 'NA').toUpperCase())}</span><span>${l.qty}</span><span>${l.rate}</span><span>${l.disPct} %</span><span>${l.amt.toFixed(2)}</span></div>`
-  ).join('');
+    ${extra ? `<div class="note">${esc(extra)}</div>` : ''}
+    <div class="cols"><span>${esc((l.size || 'NA').toUpperCase())}</span><span>${l.qty}</span><span>${l.rate}</span><span>${l.disPct} %</span><span>${l.amt.toFixed(2)}</span></div>`;
+  }).join('');
   const h = d.header ?? billHeaderFor();
   const half = pct(d.gstRate ?? 0.05);
   return `
@@ -186,7 +198,7 @@ function buildCustomerBody(d: ThermalBillData): string {
 function buildKotBody(d: ThermalBillData): string {
   const rows = d.lines.map((l) => {
     // Size has its own column; the rest of the build (crust, sauce, toppings) goes under the name.
-    const extra = (l.build || '').split(' • ').filter((s) => s && s !== l.size).join(' • ');
+    const extra = buildExtras(l);
     return `
       <div class="tr"><span><span class="name">${esc(l.name)}</span>${extra ? `<span class="build">${esc(extra)}</span>` : ''}</span><span>${esc((l.size || 'NA').toUpperCase())}</span><span class="name">${l.qty}</span></div>`;
   }).join('');
@@ -304,8 +316,8 @@ function printOne(html: string): Promise<void> {
 }
 
 /**
- * Print one slip, or several (bill then KOT) as separate jobs in order — each one is its own
- * print job, so a thermal printer with an auto-cutter cuts after every slip.
+ * Print a document (one slip, or bill + KOT from buildCombinedBillHtml), or several documents as
+ * separate jobs in order. Jobs queue so they never overlap on the printer.
  */
 export function printThermal(html: string | string[]): Promise<void> {
   const slips = Array.isArray(html) ? html : [html];
