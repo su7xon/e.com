@@ -1,5 +1,7 @@
 import type { MenuItem, PizzaSize } from '../types';
 import { pizzaSizePrice } from '../lib/deals';
+import { MENU_ITEMS } from './mockData';
+import { COMBO_RULES, comboLineName, comboPizzas } from '../lib/combos';
 
 /**
  * Counter Billing catalog: the stores' item codes, add-ons and the versions on the printed menu
@@ -119,8 +121,26 @@ const SIZES: { size: PizzaSize; suffix: string }[] = [
   { size: 'Large', suffix: 'l' },
 ];
 
-/** Every way this item can be billed. One option = add it straight away. */
-export function posOptions(item: MenuItem): PosOption[] {
+/**
+ * Every way this item can be billed. One option = add it straight away.
+ * `menu` is the store's menu, so a combo only offers pizzas the store has.
+ * A combo is billed with the pizza that goes in it, like the stores' old counter screens
+ * ("Achari Veg Pizza + 1 FF + 1 Coldrink 250ml"), so the bill and KOT say which pizza to make.
+ */
+export function posOptions(item: MenuItem, menu: MenuItem[] = MENU_ITEMS): PosOption[] {
+  const combo = COMBO_RULES[item.id];
+  const pizzas = combo ? comboPizzas(combo, menu) : [];
+  if (combo && pizzas.length > 0) {
+    return pizzas.map((p, i) => ({
+      label: p.name,
+      // Combo code + the pizza's own code, e.g. CV + AP.
+      suffix: (DEFAULT_CODES[p.id] || String(i + 1)).toLowerCase(),
+      size: combo.size,
+      price: item.price,
+      name: comboLineName(p.name, combo),
+      isVeg: item.isVeg,
+    }));
+  }
   if (item.sizePrices) {
     return SIZES.map(({ size, suffix }) => ({
       label: size,
@@ -206,10 +226,15 @@ export function addOnsPrice(size: string, c: AddOnChoice): number {
   return ids.reduce((sum, id) => sum + (addOnById(id)?.prices[size] ?? 0), 0);
 }
 
-/** Crust joins the item name on the bill, like the stores' bills: "Double Cheese Thin Crust". */
+/**
+ * Crust joins the item name on the bill, like the stores' bills: "Double Cheese Thin Crust".
+ * In a combo it joins the pizza: "Achari Veg Thin Crust + 1 FF + 1 Coldrink 250ml".
+ */
 export function nameWithCrust(baseName: string, crustId?: string): string {
   const crust = addOnById(crustId);
-  return crust ? `${baseName.replace(/ Pizza$/, '')} ${crust.name}` : baseName;
+  if (!crust) return baseName;
+  const [pizza, ...rest] = baseName.split(' + ');
+  return [`${pizza.replace(/ Pizza$/, '')} ${crust.name}`, ...rest].join(' + ');
 }
 
 // ---------- Codes ----------
@@ -227,7 +252,7 @@ export function buildCodeIndex(codes: Record<string, string>, menu: MenuItem[]):
   const index = new Map<string, CodeHit>();
   menu.forEach((item) => {
     const base = (codes[item.id] || '').toLowerCase();
-    if (base) posOptions(item).forEach((option) => index.set(base + option.suffix, { kind: 'item', item, option }));
+    if (base) posOptions(item, menu).forEach((option) => index.set(base + option.suffix, { kind: 'item', item, option }));
   });
   POS_ADDONS.forEach((addon) => {
     const base = (codes[addon.id] || '').toLowerCase();
@@ -242,7 +267,7 @@ export const resolveCode = (typed: string, index: Map<string, CodeHit>) => index
 export function fullCodes(id: string, code: string, menu: MenuItem[]): string[] {
   if (!code) return [];
   const item = menu.find((m) => m.id === id);
-  return item ? posOptions(item).map((o) => (code + o.suffix).toUpperCase()) : [code.toUpperCase()];
+  return item ? posOptions(item, menu).map((o) => (code + o.suffix).toUpperCase()) : [code.toUpperCase()];
 }
 
 /** Message when giving `id` this code would clash with another item, else null. */

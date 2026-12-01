@@ -594,6 +594,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         {unavailableLines[item.cartItemId] && (
                           <p className="mt-0.5 text-[11px] font-bold text-red-600">⚠ {unavailableLines[item.cartItemId]}</p>
                         )}
+                        {item.comboPizza && (
+                          <p className="text-[11px] text-slate-700 font-semibold mt-0.5" data-combo-line-pizza>
+                            {item.comboPizza}
+                          </p>
+                        )}
                         {/* Customization Details */}
                         {(item.size || item.crust) && (
                           <p className="text-[11px] text-slate-500 font-medium line-clamp-2 mt-0.5">

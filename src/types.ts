@@ -76,6 +76,8 @@ export interface CartItem {
   extraToppings: ExtraTopping[];
   /** Make Your Own: chosen sauce name. */
   sauce?: string;
+  /** Combo: name of the Different Sauce pizza the customer chose. */
+  comboPizza?: string;
   quantity: number;
 }
 

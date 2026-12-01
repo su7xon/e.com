@@ -292,7 +292,7 @@ export const RushdaBilling: React.FC<RushdaBillingProps> = ({
 
   // Tap an item: add it, or ask which size / version first.
   const pickItem = (m: MenuItem) => {
-    const options = posOptions(m);
+    const options = posOptions(m, safeMenu);
     if (options.length === 1) {
       addLine(m, options[0]);
       return;
@@ -833,7 +833,7 @@ export const RushdaBilling: React.FC<RushdaBillingProps> = ({
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-96 overflow-y-auto">
                   {browseItem ? (
-                    posOptions(browseItem).map((o) => (
+                    posOptions(browseItem, safeMenu).map((o) => (
                       <button
                         key={o.label}
                         data-pos-option={o.label}

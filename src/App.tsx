@@ -43,6 +43,8 @@ import { CategoryMarquee } from './components/CategoryMarquee';
 import { ProductCard } from './components/ProductCard';
 import { CustomizeModal } from './components/CustomizeModal';
 import { QuickViewModal } from './components/QuickViewModal';
+import { ComboPizzaPicker } from './components/ComboPizzaPicker';
+import { COMBO_RULES, comboLineName, comboPizzas } from './lib/combos';
 import { CartDrawer } from './components/CartDrawer';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { AddressModal } from './components/AddressModal';
@@ -1305,7 +1307,37 @@ export default function App() {
     setIsQuickViewOpen(true);
   };
 
+  // Combos: the customer picks the Different Sauce pizza first, so the kitchen knows what to make.
+  const [comboPicking, setComboPicking] = useState<MenuItem | null>(null);
+  const addComboToCart = (combo: MenuItem, pizza: MenuItem) => {
+    setComboPicking(null);
+    setCartItems((prev) => {
+      const same = prev.find((c) => c.productId === combo.id && c.comboPizza === pizza.name);
+      if (same) return prev.map((c) => (c === same ? { ...c, quantity: c.quantity + 1 } : c));
+      return [
+        ...prev,
+        {
+          cartItemId: `${combo.id}-${Date.now()}`,
+          productId: combo.id,
+          name: combo.name,
+          isVeg: combo.isVeg,
+          image: combo.image,
+          price: combo.price,
+          basePrice: combo.price,
+          extraCheese: false,
+          extraToppings: [],
+          comboPizza: pizza.name,
+          quantity: 1,
+        },
+      ];
+    });
+  };
+
   const handleSimpleAddToCart = (item: MenuItem) => {
+    if (COMBO_RULES[item.id]) {
+      setComboPicking(item);
+      return;
+    }
     const existingIndex = cartItems.findIndex(
       (c) => c.productId === item.id && !c.size && !c.crust && !c.extraCheese && !c.extraToppings?.length
     );
@@ -1503,12 +1535,15 @@ export default function App() {
       address: orderType === 'DELIVERY' ? fullDeliveryAddress : undefined,
       landmark: orderType === 'DELIVERY' ? orderLandmark || undefined : undefined,
       tableNumber: orderType === 'DINE_IN' ? (qrTable?.name ?? 'Table T-01') : undefined,
-      items: [...cartItems, ...(freeGiftLine ? [freeGiftLine] : [])].map((c) => ({
-        name: c.name,
+      items: [...cartItems, ...(freeGiftLine ? [freeGiftLine] : [])].map((c) => {
+        // A combo goes to the kitchen like a counter combo: "Achari Veg Pizza + 1 FF + 1 Coldrink 250ml", Regular.
+        const comboRule = c.comboPizza ? COMBO_RULES[c.productId] : undefined;
+        return {
+        name: comboRule && c.comboPizza ? comboLineName(c.comboPizza, comboRule) : c.name,
         quantity: c.quantity,
         price: c.price,
         isVeg: c.isVeg,
-        size: c.size,
+        size: comboRule ? comboRule.size : c.size,
         crust: c.crust,
         extraCheese: c.extraCheese,
         sauce: c.sauce,
@@ -1517,7 +1552,8 @@ export default function App() {
           ? `FREE ×${dealUsed.free[c.cartItemId].qty} · ${dealUsed.name}`
           : undefined,
         notes: notes || undefined,
-      })),
+        };
+      }),
       subtotal,
       deliveryFee,
       tax: taxesAndCharges,
@@ -1675,6 +1711,17 @@ export default function App() {
   // Reorder last item
   const lastOrdered = pastOrders[0]?.items[0]?.name;
 
+  const comboPickingRule = comboPicking ? COMBO_RULES[comboPicking.id] ?? null : null;
+  const comboPicker = (
+    <ComboPizzaPicker
+      combo={comboPicking}
+      rule={comboPickingRule}
+      pizzas={comboPickingRule ? comboPizzas(comboPickingRule, activeMenuItems) : []}
+      onPick={(pizza) => comboPicking && addComboToCart(comboPicking, pizza)}
+      onClose={() => setComboPicking(null)}
+    />
+  );
+
   // If we're on the billing page, render that instead
   if (currentView === 'billing') {
     return (
@@ -1753,6 +1800,7 @@ export default function App() {
           onUpdateQuantity={handleUpdateCartQuantity}
           onOpenCustomize={handleOpenCustomize}
         />
+        {comboPicker}
         <ChatAssistant
           menuItems={menuItems}
           coupons={effectiveCoupons}
@@ -2594,6 +2642,8 @@ export default function App() {
         appliedCouponCode={appliedCoupon?.code}
         coupons={effectiveCoupons}
       />
+
+      {comboPicker}
 
       {/* Floating pizza assistant (Groq) */}
       <ChatAssistant
